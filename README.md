@@ -92,6 +92,48 @@ python3 tools/scoop_update.py add-script scripts/foo/foo-v1.0.0.ps1 --name foo
 - 同目录 `latest.txt` 是稳定 URL，供 `checkver` 探测最新版本；
 - 发新版本时：把脚本改名为 `foo-v<新版本>.ps1`，更新 `latest.txt`，重跑 `add-script` 生成新清单。
 
+### 收录官网直链软件（QQ / 输入法等，自托管 Release）
+
+QQ、微信、搜狗输入法这类软件没有 GitHub Release，只有官网安装包。做法是把包**上传到本仓库自己的 Release**，清单里的 `url` 指向它（自托管清单不设 `checkver` / `autoupdate`，版本手动维护）：
+
+```bash
+# 1. 手动从官网下载安装包（或直接传直链，脚本只下一次）
+# 2. 上传并生成清单
+GH_TOKEN=$(gh auth token) python3 tools/scoop_update.py publish ./qq-9.9.31.exe \
+    --name qq --version 9.9.31 \
+    --description "QQ - Tencent instant messaging client" \
+    --homepage "https://im.qq.com/" --license Freeware
+
+# 输入法（安装后自动登记输入法列表并重启 ctfmon）
+GH_TOKEN=$(gh auth token) python3 tools/scoop_update.py publish ./SogouPy-16.6.0.4385.exe \
+    --name sougoupy --version 16.6.0.4385 \
+    --ime-tip '0804:{CLSID}{PROFILE}'
+
+# zip 便携包（探测内部主程序，生成 bin/shortcuts）
+... publish ./app-1.2.3.zip --mode portable --name app
+```
+
+脚本会：算 sha256 → 创建 Release（tag 形如 `v9.9.31-qq`）→ 上传资产 → 生成 `bucket/<name>.json`（`url` 指向本仓库 Release，`post_install` 自动启动安装器）。
+
+生成的清单形如：
+
+```json
+{
+    "version": "9.9.31",
+    "description": "QQ - Tencent instant messaging client",
+    "homepage": "https://im.qq.com/",
+    "license": "Freeware",
+    "url": "https://github.com/JcLoveCode/scoop-bucket/releases/download/v9.9.31-qq/qq-9.9.31.exe",
+    "hash": "sha256:...",
+    "post_install": "Start-Process \"$dir\\qq-9.9.31.exe\"",
+    "notes": "QQ 为官网安装包：scoop install 下载后会自动启动安装向导，按提示完成即可。"
+}
+```
+
+发新版时重跑一次 `publish`（新版本号 + 新包），覆盖同名清单即可。`--dry-run` 可先看清单不写盘。
+
+> 注意：自托管等于把第三方安装包再分发到你的 GitHub Release，需自行确认许可与体积限制（单文件 ≤ 2GB）。
+
 ### 更新清单
 
 ```bash

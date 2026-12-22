@@ -34,6 +34,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -525,6 +526,154 @@ def cmd_add_script(args):
 
 
 # --------------------------------------------------------------------------- #
+# 命令：publish（自托管 Release：QQ / 输入法等官网直链软件）
+# --------------------------------------------------------------------------- #
+IME_REGISTER_SNIPPET = [
+    "Add-Type -Namespace W -Name Inp -MemberDefinition '[DllImport(\"input.dll\", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool InstallLayoutOrTip(string psz, uint dwFlags);' -ErrorAction SilentlyContinue",
+    "[W.Inp]::InstallLayoutOrTip('{tip}', 0) | Out-Null",
+    "Stop-Process -Name ctfmon -Force -ErrorAction SilentlyContinue",
+    "Start-Sleep -Milliseconds 900",
+    "Start-Process \"$env:SystemRoot\\System32\\ctfmon.exe\"",
+]
+
+
+def _gh_api(method, url, data=None, extra_headers=None):
+    """带令牌的 GitHub REST 调用；返回 (status, json|text)。"""
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        die("publish 需要设置 GH_TOKEN 或 GITHUB_TOKEN（写 Releases 权限）")
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            body = resp.read()
+            return resp.status, (json.loads(body) if body else None)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+def _ensure_release(repo, tag, title, notes):
+    """确保 tag 对应的 release 存在，返回 release 对象。"""
+    status, body = _gh_api(
+        "POST",
+        f"{API}/repos/{repo}/releases",
+        data=json.dumps({"tag_name": tag, "name": title, "body": notes,
+                         "draft": False, "prerelease": False}).encode("utf-8"),
+        extra_headers={"Content-Type": "application/json"},
+    )
+    if status == 201:
+        return body
+    if status == 422:
+        st2, body2 = _gh_api("GET", f"{API}/repos/{repo}/releases/tags/{tag}")
+        if st2 == 200:
+            return body2
+    die(f"创建 release 失败（{status}）: {body}")
+
+
+def _upload_asset(repo, release, asset_name, data):
+    """上传（或覆盖）release 资产。"""
+    for a in release.get("assets", []):
+        if a["name"] == asset_name:
+            _gh_api("DELETE", f"{API}/repos/{repo}/releases/assets/{a['id']}")
+            log(f"  - 已删除同名旧资产 {asset_name}")
+    upload_url = release["upload_url"].split("{")[0]
+    url = f"{upload_url}?name={urllib.parse.quote(asset_name)}"
+    status, body = _gh_api("POST", url, data=data,
+                           extra_headers={"Content-Type": "application/octet-stream"})
+    if status not in (200, 201):
+        die(f"上传资产失败（{status}）: {body}")
+    return body
+
+
+def cmd_publish(args):
+    """
+    自托管发布：把本地安装包/直链上传到本仓库 Release，并生成清单。
+
+    适用于 QQ、微信、搜狗输入法等没有 GitHub Release 的官网软件：
+      1. 手动打开官网下载安装包（或直接传直链，脚本只下载一次）；
+      2. 脚本算 sha256 → 创建 Release → 上传资产；
+      3. 生成清单：url 指向本仓库 Release，post_install 自动启动安装器；
+      4. 之后 git push，用户 scoop install 即可。
+    自托管清单不设 checkver/autoupdate，版本由你手动更新（重跑本命令即可）。
+    """
+    src = args.source
+    filename = None
+
+    if src.startswith(("http://", "https://")):
+        log(f"→ 下载直链: {src}")
+        data = http_get(src)
+        filename = src.rsplit("/", 1)[-1].split("?")[0] or f"{args.name}.exe"
+    else:
+        p = Path(src)
+        if not p.exists():
+            die(f"文件不存在: {src}")
+        data = p.read_bytes()
+        filename = p.name
+
+    asset_name = args.asset_name or filename
+    version = args.version
+    if not version:
+        m = re.search(r"(\d+(?:\.\d+)+)", filename)
+        if not m:
+            die("无法从文件名推断版本号，请用 --version 指定")
+        version = m.group(1)
+
+    tag = args.tag or f"v{version}-{args.name}"
+    repo = args.repo
+    download_url = f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
+
+    sha = sha256_bytes(data)
+    manifest = {
+        "version": version,
+        "description": args.description or f"{args.name} (self-hosted installer)",
+        "homepage": args.homepage or f"https://github.com/{repo}",
+        "license": args.license,
+        "url": download_url,
+        "hash": f"sha256:{sha}",
+    }
+
+    if args.mode == "portable":
+        if not asset_name.lower().endswith(".zip"):
+            die("--mode portable 需要 zip 包")
+        exe = args.exe_name or detect_exe_in_zip(data)
+        if not exe:
+            die("未能探测 zip 内主程序名，请用 --exe-name 指定")
+        manifest["bin"] = exe
+        manifest["shortcuts"] = [[exe, args.shortcut_name or args.name]]
+    else:
+        # 手动安装：post_install 启动安装器，不设 bin/shortcuts
+        hooks = [f'Start-Process "$dir\\{asset_name}"' + (" -Wait" if args.ime_tip else "")]
+        if args.ime_tip:
+            hooks += [s.replace("{tip}", args.ime_tip) for s in IME_REGISTER_SNIPPET]
+        manifest["post_install"] = hooks if len(hooks) > 1 else hooks[0]
+        manifest["notes"] = (
+            f"{args.name} 为官网安装包：scoop install 下载后会自动启动安装向导，按提示完成即可。"
+        )
+
+    if args.ime_tip and args.mode != "manual":
+        die("--ime-tip 目前只配合默认的 manual 模式使用")
+
+    if args.dry_run:
+        print(json.dumps(manifest, indent=2, ensure_ascii=False))
+        return
+
+    log(f"→ 上传到 {repo} Release {tag}（{len(data) / 1048576:.1f} MB）")
+    release = _ensure_release(repo, tag, f"{args.name} {version}",
+                              args.notes or f"{args.name} {version} 自托管安装包")
+    _upload_asset(repo, release, asset_name, data)
+    out = BUCKET_DIR / f"{args.name}.json"
+    write_manifest(out, manifest)
+    log(f"✓ 已写入 {out.relative_to(ROOT)}")
+    log(f"  下载地址: {download_url}")
+
+
+# --------------------------------------------------------------------------- #
 # 命令：update
 # --------------------------------------------------------------------------- #
 def resolve_checkver(manifest):
@@ -707,9 +856,11 @@ def cmd_check(args):
             errors.append(f"{p.name}: hash 需为 sha256:<64位小写>")
 
         # autoupdate：模板必须含 $version，否则版本更新后 URL 不变
+        # 自托管清单（既无 checkver 也无 autoupdate）是手工维护版本，不算问题
         auto = m.get("autoupdate") or {}
         if not auto:
-            warns.append(f"{p.name}: 无 autoupdate，无法自动更新")
+            if m.get("checkver"):
+                warns.append(f"{p.name}: 有 checkver 但无 autoupdate，无法自动更新")
         else:
             if auto.get("architecture"):
                 for a, item in auto["architecture"].items():
@@ -723,7 +874,8 @@ def cmd_check(args):
                     errors.append(f"{p.name}: autoupdate.url 缺 $version 占位")
 
         if not m.get("checkver"):
-            warns.append(f"{p.name}: 无 checkver")
+            if auto:
+                warns.append(f"{p.name}: 无 checkver，但 autoupdate 存在")
         elif "github" in (m.get("checkver") or {}):
             # checkver 与清单版本必须来自同一套解析规则，否则会反复提示更新
             cv = m["checkver"]
@@ -813,6 +965,24 @@ def main():
     p.add_argument("--license")
     p.add_argument("--exe-name")
     p.set_defaults(func=cmd_add_script)
+
+    p = sub.add_parser("publish", help="自托管发布：上传安装包到本仓库 Release 并生成清单")
+    p.add_argument("source", help="本地安装包路径或下载直链")
+    p.add_argument("--name", required=True)
+    p.add_argument("--version")
+    p.add_argument("--repo", default="JcLoveCode/scoop-bucket")
+    p.add_argument("--tag")
+    p.add_argument("--mode", choices=["manual", "portable"], default="manual")
+    p.add_argument("--exe-name")
+    p.add_argument("--shortcut-name")
+    p.add_argument("--asset-name", help="上传到 Release 的资产文件名（默认沿用源文件名）")
+    p.add_argument("--description")
+    p.add_argument("--homepage")
+    p.add_argument("--license", default="Freeware")
+    p.add_argument("--ime-tip", help="输入法 TIP 字符串，如 0804:{CLSID}{PROFILE}，生成 InstallLayoutOrTip 注册钩子")
+    p.add_argument("--notes")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_publish)
 
     p = sub.add_parser("update", help="更新清单")
     p.add_argument("files", nargs="*")
