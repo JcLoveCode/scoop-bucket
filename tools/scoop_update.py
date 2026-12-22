@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -67,21 +68,42 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def _retry(fn, retries=3, base_delay=1.5):
+    """对网络抖动重试；4xx（除 429）这类确定性错误不重试。"""
+    last = None
+    for attempt in range(retries):
+        try:
+            return fn()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429,) and 400 <= exc.code < 500:
+                raise
+            last = exc
+        except Exception as exc:  # noqa: BLE001 —— 连接重置/超时都属于可重试
+            last = exc
+        if attempt < retries - 1:
+            time.sleep(base_delay * (attempt + 1))
+    raise last
+
+
 def api_get(url, accept="application/vnd.github+json"):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    def fetch():
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    return _retry(fetch)
 
 
 def http_get(url, token=None):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return resp.read()
+    def fetch():
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            return resp.read()
+    return _retry(fetch)
 
 
 def sha256_bytes(data):
