@@ -111,7 +111,23 @@ GH_TOKEN=$(gh auth token) python3 tools/scoop_update.py publish ./SogouPy-16.6.0
 
 # zip 便携包（探测内部主程序，生成 bin/shortcuts）
 ... publish ./app-1.2.3.zip --mode portable --name app
+
+# 静默安装（不弹安装向导）：生成 installer.args，安装完可直接用
+# Inno Setup：
+... publish ./app-1.2.3.exe --name app --version 1.2.3 \
+    --installer-args '/VERYSILENT /NORESTART /DIR=$dir' --exe-name App.exe
+# NSIS（注意 /D= 必须是最后一个参数）：
+... publish ./app-1.2.3.exe --name app --version 1.2.3 \
+    --installer-args '/S /D=$dir' --exe-name App.exe
 ```
+
+`--installer-args` 的规则：
+
+- 传了它就生成 `"installer": {"args": [...]}`，由 Scoop 自动调用安装器，不再用 `post_install` 启动向导；
+- 可多次传，每次按空格拆成一个参数；
+- 配合 `--ime-tip` 时，`post_install` 只保留输入法注册钩子（安装完成后执行）；
+- 配合 `--exe-name` 时会生成 `bin` / `shortcuts`（指向安装后落在 `$dir` 里的主程序）；
+- 与 `--mode portable` 互斥。
 
 脚本会：算 sha256 → 创建 Release（tag 形如 `v9.9.31-qq`）→ 上传资产 → 生成 `bucket/<name>.json`（`url` 指向本仓库 Release，`post_install` 自动启动安装器）。
 

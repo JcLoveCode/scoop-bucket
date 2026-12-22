@@ -31,6 +31,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import urllib.error
@@ -639,6 +640,10 @@ def cmd_publish(args):
     }
 
     if args.mode == "portable":
+        if args.installer_args:
+            die("--installer-args 只能用于 manual 模式（portable zip 不需要安装器）")
+        if args.ime_tip:
+            die("--ime-tip 目前只配合 manual 模式使用")
         if not asset_name.lower().endswith(".zip"):
             die("--mode portable 需要 zip 包")
         exe = args.exe_name or detect_exe_in_zip(data)
@@ -647,17 +652,27 @@ def cmd_publish(args):
         manifest["bin"] = exe
         manifest["shortcuts"] = [[exe, args.shortcut_name or args.name]]
     else:
-        # 手动安装：post_install 启动安装器，不设 bin/shortcuts
-        hooks = [f'Start-Process "$dir\\{asset_name}"' + (" -Wait" if args.ime_tip else "")]
+        # 静默安装：installer.args 让 Scoop 自动运行安装器（如 Inno 的
+        # /VERYSILENT /DIR=$dir、NSIS 的 /S /D=$dir），不弹安装向导
+        if args.installer_args:
+            install_args = []
+            for chunk in args.installer_args:
+                install_args += shlex.split(chunk)
+            manifest["installer"] = {"args": install_args}
+        hooks = []
+        if not args.installer_args:
+            # 手动安装：post_install 启动安装向导
+            hooks.append(f'Start-Process "$dir\\{asset_name}"' + (" -Wait" if args.ime_tip else ""))
+            manifest["notes"] = (
+                f"{args.name} 为官网安装包：scoop install 下载后会自动启动安装向导，按提示完成即可。"
+            )
         if args.ime_tip:
             hooks += [s.replace("{tip}", args.ime_tip) for s in IME_REGISTER_SNIPPET]
-        manifest["post_install"] = hooks if len(hooks) > 1 else hooks[0]
-        manifest["notes"] = (
-            f"{args.name} 为官网安装包：scoop install 下载后会自动启动安装向导，按提示完成即可。"
-        )
-
-    if args.ime_tip and args.mode != "manual":
-        die("--ime-tip 目前只配合默认的 manual 模式使用")
+        if hooks:
+            manifest["post_install"] = hooks if len(hooks) > 1 else hooks[0]
+        if args.exe_name:
+            manifest["bin"] = args.exe_name
+            manifest["shortcuts"] = [[args.exe_name, args.shortcut_name or args.name]]
 
     if args.dry_run:
         print(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -976,6 +991,9 @@ def main():
     p.add_argument("--exe-name")
     p.add_argument("--shortcut-name")
     p.add_argument("--asset-name", help="上传到 Release 的资产文件名（默认沿用源文件名）")
+    p.add_argument("--installer-args", action="append",
+                   help="静默安装参数，空格分隔，可多次传；例: '/VERYSILENT /NORESTART /DIR=$dir' 或 '/S /D=$dir'。"
+                        "传入后生成 installer.args 块，不再弹安装向导")
     p.add_argument("--description")
     p.add_argument("--homepage")
     p.add_argument("--license", default="Freeware")
