@@ -1,0 +1,73 @@
+name: 自动更新
+
+on:
+  schedule:
+    # GitHub Actions 的 cron 用 UTC；北京时间 09:00 = UTC 01:00
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 设置 Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: 配置 git 身份
+        run: |
+          git config user.name "scoop-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: 校验清单
+        run: python3 tools/scoop_update.py check
+
+      - name: 更新全部清单
+        id: upd
+        continue-on-error: true
+        env:
+          # Actions 自动提供的令牌：仅本仓库、仅本次 job 有效，无需手动配置 secret。
+          # 把 GitHub API 配额从匿名 60 次/小时提到 5000 次/小时。
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/scoop_update.py update --all
+
+      - name: 提交清单变更
+        run: |
+          if git diff --quiet -- bucket/; then
+            echo "无清单变更，跳过提交"
+            exit 0
+          fi
+          git add bucket/
+          git commit -m "chore: 自动更新清单"
+
+      - name: 同步 README 收录表格
+        run: |
+          python3 tools/sync_readme.py
+          if git diff --quiet -- README.md; then
+            echo "README 无变更"
+            exit 0
+          fi
+          git add README.md
+          git commit -m "docs: 同步 README 收录表格"
+
+      - name: 推送
+        run: |
+          git pull --rebase origin main || true
+          git push origin main
+
+      - name: 异常汇总
+        if: steps.upd.outcome == 'failure'
+        run: echo "::error::清单更新存在异常，请查看上方日志"

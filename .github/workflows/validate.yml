@@ -1,0 +1,38 @@
+name: 校验清单
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: 清单 schema 校验
+        run: python3 tools/scoop_update.py check
+
+      - name: 清单 JSON 格式校验
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+          bad = []
+          for p in sorted(pathlib.Path('bucket').glob('*.json')):
+              try:
+                  json.loads(p.read_text(encoding='utf-8'))
+              except Exception as e:
+                  bad.append(f'{p}: {e}')
+          if bad:
+              print('\n'.join(bad)); sys.exit(1)
+          print(f'✓ {len(list(pathlib.Path("bucket").glob("*.json")))} 个清单 JSON 合法')
+          PY
