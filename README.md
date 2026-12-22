@@ -127,6 +127,7 @@ GH_TOKEN=$(gh auth token) python3 tools/scoop_update.py publish ./SogouPy-16.6.0
 - 可多次传，每次按空格拆成一个参数；
 - 配合 `--ime-tip` 时，`post_install` 只保留输入法注册钩子（安装完成后执行）；
 - 配合 `--exe-name` 时会生成 `bin` / `shortcuts`（指向安装后落在 `$dir` 里的主程序）；
+- 默认自动生成 `pre_uninstall` 卸载钩子：停掉 `$dir`/`$persist_dir` 下运行中的进程 → 调用产物自带卸载器（`unins*.exe`）→ 找不到则按应用名搜注册表 `Uninstall` 键定位卸载器 → 清理目录；输入法额外停 `ctfmon`、清除 TIP 注册项并在 `post_uninstall` 重启 `ctfmon`；不想生成用 `--no-uninstall-hook`；
 - 与 `--mode portable` 互斥。
 
 脚本会：算 sha256 → 创建 Release（tag 形如 `v9.9.31-qq`）→ 上传资产 → 生成 `bucket/<name>.json`（`url` 指向本仓库 Release，`post_install` 自动启动安装器）。

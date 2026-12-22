@@ -538,6 +538,41 @@ IME_REGISTER_SNIPPET = [
 ]
 
 
+# pre_uninstall 卸载钩子模板（占位符 @@NAME@@ / @@TIP@@ 用 replace 填充，
+# 避免 PowerShell 脚本里的花括号和 f-string 冲突）
+PRE_UNINSTALL_TEMPLATE = [
+    "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \"$dir\\*\" } | Stop-Process -Force -ErrorAction SilentlyContinue",
+    "Start-Sleep -Milliseconds 900",
+    "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like \"$persist_dir\\*\" } | Stop-Process -Force -ErrorAction SilentlyContinue",
+    "$u = Get-ChildItem \"$dir\\unins*.exe\", \"$dir\\uninstall*.exe\" -ErrorAction SilentlyContinue | Select-Object -First 1",
+    "if ($u) { Start-Process $u.FullName -Wait -ArgumentList '/S','/VERYSILENT','/NORESTART' } else {",
+    "  $roots = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall'",
+    "  $k = Get-ChildItem $roots -ErrorAction SilentlyContinue | Get-ItemProperty -ErrorAction SilentlyContinue | Where-Object { ($_.InstallLocation -like '*@@NAME@@*') -or ($_.InstallBaseLocation -like '*@@NAME@@*') -or ($_.DisplayIcon -like '*@@NAME@@*') } | Select-Object -First 1",
+    "  $exe = if ($k -and $k.InstallLocation) { Get-ChildItem $k.InstallLocation -Filter 'unins*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { $_.FullName } }",
+    "  if ($exe) { Start-Process $exe -Wait -ArgumentList '/S','/VERYSILENT','/NORESTART' -Verb RunAs }",
+    "  else { Write-Host '[卸载] 未在 $dir 或注册表中找到卸载器，可能需手动清理（Program Files / 注册表）' }",
+    "}",
+    "Start-Sleep -Milliseconds 500",
+    "if (Test-Path $dir) { try { Remove-Item $dir -Recurse -Force -ErrorAction Stop } catch { New-Item -ItemType Directory -Force $persist_dir | Out-Null; Move-Item -LiteralPath $dir -Destination \"$persist_dir\\$($app).busy-$(Get-Date -Format yyyyMMddHHmmss)\" -Force -ErrorAction SilentlyContinue } }",
+]
+
+
+def build_pre_uninstall(name, ime_tip=None):
+    """生成 pre_uninstall 钩子；输入法额外停 ctfmon 并清除 TIP 注册项。"""
+    hooks = []
+    if ime_tip:
+        hooks.append("Stop-Process -Name ctfmon -Force -ErrorAction SilentlyContinue")
+    hooks += [line.replace("@@NAME@@", name) for line in PRE_UNINSTALL_TEMPLATE]
+    if ime_tip:
+        hooks.append("Start-Sleep -Milliseconds 500")
+        hooks.append(
+            "Get-ChildItem 'HKCU:\\Control Panel\\International\\User Profile' -ErrorAction SilentlyContinue | "
+            "ForEach-Object { Remove-ItemProperty $_.PSPath -Name '@@TIP@@' -ErrorAction SilentlyContinue }"
+            .replace("@@TIP@@", ime_tip)
+        )
+    return hooks
+
+
 def _gh_api(method, url, data=None, extra_headers=None):
     """带令牌的 GitHub REST 调用；返回 (status, json|text)。"""
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -673,6 +708,12 @@ def cmd_publish(args):
         if args.exe_name:
             manifest["bin"] = args.exe_name
             manifest["shortcuts"] = [[args.exe_name, args.shortcut_name or args.name]]
+        if not args.no_uninstall_hook:
+            manifest["pre_uninstall"] = build_pre_uninstall(args.name, args.ime_tip)
+        if args.ime_tip:
+            manifest["post_uninstall"] = (
+                "Start-Process \"$env:SystemRoot\\System32\\ctfmon.exe\" -ErrorAction SilentlyContinue"
+            )
 
     if args.dry_run:
         print(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -994,6 +1035,8 @@ def main():
     p.add_argument("--installer-args", action="append",
                    help="静默安装参数，空格分隔，可多次传；例: '/VERYSILENT /NORESTART /DIR=$dir' 或 '/S /D=$dir'。"
                         "传入后生成 installer.args 块，不再弹安装向导")
+    p.add_argument("--no-uninstall-hook", action="store_true",
+                   help="不生成 pre_uninstall 卸载钩子（默认自动生成：停进程、调卸载器、注册表回退、清理目录）")
     p.add_argument("--description")
     p.add_argument("--homepage")
     p.add_argument("--license", default="Freeware")
