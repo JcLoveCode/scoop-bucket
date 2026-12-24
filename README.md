@@ -39,7 +39,7 @@ scoop update *                   # 更新全部
 
 | 应用名 | 说明 | 版本 | 许可 | 安装命令 |
 |--------|------|------|------|----------|
-| [cc-switch](https://ccswitch.io) | A cross-platform desktop All-in-One assistant for Claude Code, Codex, OpenCode,DeepSeek Harness and more. Only official website: ccswitch.io | 4.0.60 | MIT | `scoop install cc-switch` |
+| [cc-switch](https://ccswitch.io) | A cross-platform desktop All-in-One assistant for Claude Code, Codex, OpenCode,DeepSeek Harness and more. Only official website: ccswitch.io | 4.0.61 | MIT | `scoop install cc-switch` |
 | [cmm-plus](https://www.bilibili.com/video/BV1VU5q6KEQr) | Context Menu Manager Plus 是一个强大的实用程序，它可帮助您管理 Windows 上的右键菜单，并避免第三方向你的右键菜单里塞各种垃圾 | 1.9.1 | GPL-3.0 | `scoop install cmm-plus` |
 | [hello](https://github.com/JcLoveCode/scoop-bucket) | 示例脚本 | 1.0.0 | MIT | `scoop install hello` |
 
